@@ -1,0 +1,39 @@
+
+# Environnements Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Secrets et configuration locale
+.env
+.env.*
+!.env.example
+
+# Bases de données et modèles locaux
+chroma_db/
+.cache/
+.cache_huggingface/
+
+# Documents PDF originaux
+data/documents/*.pdf
+
+# Images de vérification et résultats OCR temporaires
+data/processed/image_review/
+data/processed/ocr_results/
+
+# Anciennes versions et fichiers expérimentaux
+data/processed/chunks_1000_150.jsonl
+data/processed/chunks_500_100.jsonl
+data/processed/chunks_500_200.jsonl
+data/processed/chunks_700_100.jsonl
+data/processed/chunks_backup_before_language.jsonl
+data/processed/image_descriptions_test.json
+
+# Fichiers temporaires
+*.log
+*.tmp
+
+# IDE
+.idea/
+.vscode/
