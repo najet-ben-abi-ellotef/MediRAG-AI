@@ -7,10 +7,6 @@ from src.generation.prompt_template import PromptTemplate
 from src.retrieval.reranker import Reranker
 
 
-# ============================================================
-# CONFIGURATION
-# ============================================================
-
 LLM_MODEL = "gemma3:4b"
 
 
@@ -41,69 +37,102 @@ class LLMGenerator:
     @staticmethod
     def detect_question_language(question):
 
-        """
-        Détecter la langue de la question.
-        Utilise langdetect avec une solution de secours.
-        """
+        text = question.lower().strip()
 
-        try:
-            from langdetect import detect
-
-            language = detect(question)
-
-            if language == "fr":
-                return "fr"
-
-            if language == "en":
-                return "en"
-
-        except Exception:
-            pass
-
-        # Solution de secours pour les questions courantes
         french_words = {
             "quel", "quelle", "quels", "quelles",
             "comment", "pourquoi", "est", "sont",
             "les", "des", "une", "dans", "avec",
-            "peuvent", "maladie", "mémoire", "troubles"
+            "peuvent", "maladie", "mémoire", "troubles",
+            "premiers", "symptômes", "atteinte"
         }
 
-        words = set(re.findall(r"\b\w+\b", question.lower()))
+        english_words = {
+            "what", "which", "how", "why",
+            "are", "is", "the", "of", "and",
+            "can", "does", "do", "early",
+            "symptoms", "disease", "memory"
+        }
 
-        if words.intersection(french_words):
+        words = set(re.findall(r"\b\w+\b", text))
+
+        french_score = len(words.intersection(french_words))
+        english_score = len(words.intersection(english_words))
+
+        if french_score > english_score:
             return "fr"
+
+        if english_score > french_score:
+            return "en"
+
+        try:
+            from langdetect import detect
+
+            detected = detect(question)
+
+            if detected in ("fr", "en"):
+                return detected
+
+        except Exception:
+            pass
 
         return "en"
 
     # ========================================================
-    # FILTRAGE DES SOURCES CITEES
+    # CORRECTION ET FILTRAGE DES CITATIONS
     # ========================================================
 
     @staticmethod
     def filter_used_sources(answer, sources):
 
-        """
-        Conserver uniquement les sources effectivement citées
-        dans la réponse du LLM.
-        """
+        if not answer or not sources:
+            return answer, []
 
-        cited_ids = {
-            int(source_id)
-            for source_id in re.findall(
-                r"\[SOURCE\s+(\d+)\s*,\s*page\s+\d+\]",
-                answer,
-                flags=re.IGNORECASE
-            )
+        source_map = {
+            str(source["id"]): source
+            for source in sources
         }
 
-        if not cited_ids:
-            return []
+        # Reconnaître les citations avec ou sans page.
+        citation_pattern = re.compile(
+            r"\[SOURCE\s+(\d+)"
+            r"(?:\s*,\s*page\s+(\d+))?\s*\]",
+            flags=re.IGNORECASE
+        )
 
-        return [
+        cited_ids = set()
+
+        def correct_citation(match):
+
+            source_id = match.group(1)
+            cited_page = match.group(2)
+
+            source = source_map.get(source_id)
+
+            # Citation inconnue : on la supprime.
+            if source is None:
+                return ""
+
+            actual_page = str(source["page"])
+
+            # On utilise la page réellement associée
+            # au passage sélectionné par ContextBuilder.
+            cited_ids.add(source_id)
+
+            return f"[SOURCE {source_id}, page {actual_page}]"
+
+        corrected_answer = citation_pattern.sub(
+            correct_citation,
+            answer
+        )
+
+        used_sources = [
             source
             for source in sources
-            if source.get("id") in cited_ids
+            if str(source["id"]) in cited_ids
         ]
+
+        return corrected_answer, used_sources
 
     # ========================================================
     # GENERATION DE LA REPONSE
@@ -115,48 +144,20 @@ class LLMGenerator:
             raise ValueError("La question ne peut pas être vide.")
 
         if not isinstance(context, str) or not context.strip():
-            return (
-                "Les documents disponibles ne contiennent pas "
-                "suffisamment d'informations pour répondre."
-            )
+            return "Les documents disponibles ne contiennent pas suffisamment d'informations."
 
         language = self.detect_question_language(question)
 
-        if language == "fr":
-            language_instruction = (
-                "La question est en FRANÇAIS. "
-                "Tu dois répondre entièrement en FRANÇAIS."
-            )
-        else:
-            language_instruction = (
-                "The question is in ENGLISH. "
-                "You MUST answer entirely in ENGLISH. "
-                "Do not write any French sentences."
-            )
-
         prompt = self.prompt_template.build_prompt(
             question=question,
-            context=context
+            context=context,
+            language=language
         )
 
-        system_instruction = f"""
-Tu es NeuroMind AI, un assistant documentaire médical.
-
-INSTRUCTION PRIORITAIRE SUR LA LANGUE :
-{language_instruction}
-
-Respecte obligatoirement la langue de la question.
-
-Tu dois :
-- Utiliser uniquement les informations pertinentes du contexte.
-- Ne jamais inventer une information médicale.
-- Ne jamais inventer une citation ou une page.
-- Ne pas utiliser un passage hors sujet.
-- Si les documents ne permettent pas de répondre,
-  le dire clairement.
-- Ne pas ajouter des informations générales pour remplir
-  artificiellement la réponse.
-"""
+        system_instruction = (
+            "You must follow the language, documentary fidelity "
+            "and citation instructions in the user prompt."
+        )
 
         print("\nEnvoi du prompt à Ollama...")
         print("Modèle :", self.model)
@@ -182,16 +183,12 @@ Tu dois :
                 }
             )
 
-            answer = response["message"]["content"]
+            answer = response["message"]["content"].strip()
 
-            if not answer or not answer.strip():
+            if not answer:
+                return "Le modèle n'a pas généré de réponse."
 
-                return (
-                    "Le modèle n'a pas généré de réponse. "
-                    "Veuillez réessayer."
-                )
-
-            return answer.strip()
+            return answer
 
         except Exception as error:
 
@@ -217,9 +214,7 @@ Tu dois :
 
         print("\nQuestion :", question)
 
-        # ----------------------------------------------------
-        # 1. RETRIEVAL + RERANKING
-        # ----------------------------------------------------
+        # 1. Retrieval + Reranking
 
         print("\n[1] Recherche et reclassement des passages...")
 
@@ -227,26 +222,19 @@ Tu dois :
 
         if not results:
 
-            print("Aucun passage retrouvé.")
-
             return {
                 "question": question,
-                "answer": (
-                    "Aucun passage documentaire pertinent "
-                    "n'a été retrouvé."
-                ),
+                "answer": "Aucun passage documentaire pertinent n'a été retrouvé.",
                 "sources": [],
                 "retrieved_count": 0,
                 "selected_count": 0
             }
 
-        print("Passages reçus du Reranker :", len(results))
+        print("Passages reçus :", len(results))
 
-        # ----------------------------------------------------
-        # 2. CONSTRUCTION DU CONTEXTE
-        # ----------------------------------------------------
+        # 2. Construction du contexte
 
-        print("\n[2] Sélection et construction du contexte...")
+        print("\n[2] Construction du contexte...")
 
         context, sources = self.context_builder.build_context(
             results,
@@ -255,14 +243,9 @@ Tu dois :
 
         if not context or not context.strip():
 
-            print("Le contexte construit est vide.")
-
             return {
                 "question": question,
-                "answer": (
-                    "Les documents disponibles ne contiennent pas "
-                    "suffisamment d'informations pour répondre."
-                ),
+                "answer": "Les documents disponibles ne contiennent pas suffisamment d'informations.",
                 "sources": [],
                 "retrieved_count": len(results),
                 "selected_count": 0
@@ -271,9 +254,7 @@ Tu dois :
         print("Passages sélectionnés :", len(sources))
         print("Longueur du contexte :", len(context), "caractères")
 
-        # ----------------------------------------------------
-        # 3. GENERATION AVEC GEMMA
-        # ----------------------------------------------------
+        # 3. Génération
 
         print("\n[3] Génération de la réponse avec Gemma...")
 
@@ -282,23 +263,19 @@ Tu dois :
             context=context
         )
 
-        # ----------------------------------------------------
-        # 4. FILTRAGE DES SOURCES
-        # ----------------------------------------------------
+        # 4. Filtrage des sources réellement citées
 
         print("\n[4] Filtrage des sources réellement citées...")
 
-        used_sources = self.filter_used_sources(
+        answer, used_sources = self.filter_used_sources(
             answer=answer,
             sources=sources
         )
 
         print("Sources sélectionnées :", len(sources))
-        print("Sources citées :", len(used_sources))
+        print("Sources réellement citées :", len(used_sources))
 
-        # ----------------------------------------------------
-        # 5. RESULTAT FINAL
-        # ----------------------------------------------------
+        # 5. Résultat final
 
         print("\n[5] Pipeline terminé.")
 
@@ -345,7 +322,7 @@ if __name__ == "__main__":
 
         print(result["answer"])
 
-        print("\nSOURCES REELLEMENT CITEES")
+        print("\nSOURCES DOCUMENTAIRES")
 
         if result["sources"]:
 
@@ -360,7 +337,7 @@ if __name__ == "__main__":
 
         else:
 
-            print("Aucune source documentaire citée.")
+            print("Aucune source documentaire pertinente.")
 
         print("\nSTATISTIQUES")
         print("Passages reçus :", result["retrieved_count"])
