@@ -7,7 +7,7 @@ from src.generation.prompt_template import PromptTemplate
 from src.retrieval.reranker import Reranker
 
 
-LLM_MODEL = "gemma3:4b"
+LLM_MODEL = "qwen3:1.7b"
 
 
 class LLMGenerator:

@@ -37,3 +37,19 @@ data/processed/image_descriptions_test.json
 # IDE
 .idea/
 .vscode/
+# Bases de données locales
+data/sql/*.db
+data/sql/*.sqlite
+data/sql/*.sqlite3
+
+# Archives locales
+NeuroMind_AI_code.zip
+
+# Fichiers intermédiaires d'extraction
+data/processed/*checkpoint*
+data/processed/*errors*
+data/processed/*review*
+data/processed/review_chunk*.json
+
+# Résultats générés localement
+results/
